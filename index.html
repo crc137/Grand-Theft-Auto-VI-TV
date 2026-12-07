@@ -5,82 +5,51 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>TV</title>
 <style>
-  * {
-    box-sizing: border-box;
-    margin: 0;
-    padding: 0;
-  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
 
-  html, body {
-    width: 100%;
-    height: 100%;
-    background: #000;
-    overflow: hidden;
-  }
+  html, body { width: 100%; height: 100%; background: #000; overflow: hidden; }
 
-  #screen {
-    position: fixed;
-    inset: 0;
-    width: 100vw;
-    height: 100vh;
-    background: #000;
-  }
+  #screen { position: fixed; inset: 0; width: 100vw; height: 100vh; background: #000; }
 
   #static-canvas {
-    position: absolute;
-    inset: 0;
-    width: 100%;
-    height: 100%;
-    z-index: 1;
-    image-rendering: pixelated;
-    opacity: 1;
+    position: absolute; inset: 0; width: 100%; height: 100%;
+    z-index: 1; image-rendering: pixelated; opacity: 1;
     transition: opacity 0.18s ease;
   }
-
-  #static-canvas.hidden {
-    opacity: 0;
-    pointer-events: none;
-  }
+  #static-canvas.hidden { opacity: 0; pointer-events: none; }
 
   #interference-bar {
-    position: absolute;
-    left: 0;
-    right: 0;
-    height: 14%;
-    z-index: 2;
-    pointer-events: none;
-    background: linear-gradient(to bottom,transparent,rgba(255, 255, 255, 0.14),rgba(0, 0, 0, 0.35),transparent);
+    position: absolute; left: 0; right: 0; height: 14%; z-index: 2; pointer-events: none;
+    background: linear-gradient(to bottom, transparent, rgba(255,255,255,0.14), rgba(0,0,0,0.35), transparent);
     animation: tearSweep 2.4s linear infinite;
   }
+  #interference-bar.hidden { display: none; }
 
-  #interference-bar.hidden {display: none;}
-
-  @keyframes tearSweep {
-    0% { top: -18%; }
-    100% { top: 112%; }
-  }
+  @keyframes tearSweep { 0% { top: -18%; } 100% { top: 112%; } }
 
   #video {
-    position: absolute;
-    inset: 0;
-    z-index: 3;
-    width: 100%;
-    height: 100%;
-    object-fit: contain;
-    opacity: 0;
-    transition: opacity 0.18s ease;
+    position: absolute; inset: 0; z-index: 3; width: 100%; height: 100%;
+    object-fit: contain; opacity: 0; transition: opacity 0.18s ease;
   }
-
-  #video.ready {opacity: 1;}
+  #video.ready { opacity: 1; }
 
   #tv-effect {
-    pointer-events: none;
-    position: fixed;
-    inset: 0;
-    z-index: 4;
-    background:radial-gradient(circle at center, transparent 58%, rgba(0, 0, 0, 0.55) 100%),repeating-linear-gradient(to bottom,rgba(255, 255, 255, 0.022) 0px,rgba(255, 255, 255, 0.022) 1px,transparent 1px,transparent 3px);
-    box-shadow: inset 0 0 95px rgba(0, 0, 0, 0.7);
+    pointer-events: none; position: fixed; inset: 0; z-index: 4;
+    background:
+      radial-gradient(circle at center, transparent 58%, rgba(0,0,0,0.55) 100%),
+      repeating-linear-gradient(to bottom, rgba(255,255,255,0.022) 0px, rgba(255,255,255,0.022) 1px, transparent 1px, transparent 3px);
+    box-shadow: inset 0 0 95px rgba(0,0,0,0.7);
   }
+
+  #sound-hint {
+    position: fixed; right: 24px; bottom: 24px; z-index: 5;
+    padding: 10px 16px; border-radius: 999px;
+    background: rgba(0,0,0,0.65); color: #fff;
+    font: 600 15px/1 system-ui, sans-serif; letter-spacing: .03em;
+    pointer-events: none; animation: pulse 1.6s ease-in-out infinite;
+  }
+  #sound-hint.hidden { display: none; }
+  @keyframes pulse { 0%,100% { opacity: .55; } 50% { opacity: 1; } }
 </style>
 </head>
 <body>
@@ -90,17 +59,21 @@
     <video id="video" autoplay muted playsinline preload="auto"></video>
     <div id="tv-effect"></div>
   </div>
+  <div id="sound-hint">Click for sound</div>
 
+  <script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.17/dist/hls.min.js"></script>
   <script>
     const video = document.getElementById("video");
     const canvas = document.getElementById("static-canvas");
     const interferenceBar = document.getElementById("interference-bar");
+    const soundHint = document.getElementById("sound-hint");
     const ctx = canvas.getContext("2d", { alpha: false });
     let tracks = [];
     let currentIndex = -1;
     let staticRunning = true;
-    const NOISE_W = 320;
-    const NOISE_H = 180;
+    let hls = null;
+    let liveRef = { offset: 0, at: performance.now() };
+    const NOISE_W = 320, NOISE_H = 180;
     canvas.width = NOISE_W;
     canvas.height = NOISE_H;
     const imgData = ctx.createImageData(NOISE_W, NOISE_H);
@@ -138,68 +111,109 @@
       staticRunning = false;
     }
 
+    function liveOffset() {
+      return liveRef.offset + (performance.now() - liveRef.at) / 1000;
+    }
+
+    function clampOffset(o) {
+      const d = video.duration;
+      return (isFinite(d) && d > 0) ? Math.min(o, Math.max(0, d - 0.25)) : o;
+    }
+
     video.addEventListener("waiting", showStatic);
     video.addEventListener("stalled", showStatic);
-    video.addEventListener("seeking", showStatic);
-    video.addEventListener("error", () => {
-      showStatic();
-      setTimeout(syncToLive, 1000);
-    });
+    video.addEventListener("error", () => { showStatic(); setTimeout(syncToLive, 1000); });
+    video.addEventListener("playing", () => { if (video.readyState >= 3) hideStatic(); });
+    video.addEventListener("canplay", () => { if (!video.paused) hideStatic(); });
+    video.addEventListener("ended", () => { showStatic(); setTimeout(syncToLive, 250); });
 
-    video.addEventListener("playing", () => {if (video.readyState >= 3) {hideStatic();}});
-    video.addEventListener("canplay", () => {if (!video.paused) {hideStatic();}});
+    function destroyHls() {if (hls) { hls.destroy(); hls = null; }}
 
-    video.addEventListener("ended", () => {
-      showStatic();
-      syncToLive();
-    });
-
-    function loadTrackAtOffset(track, index, offset) {
-      currentIndex = index;
-      showStatic();
-
-      const onReady = () => {
-        const safeOffset = Math.min(offset, Math.max(0, (video.duration || offset) - 0.25));
-        if (safeOffset > 0.1) {video.currentTime = safeOffset;}
+    function playNative(url) {
+      video.src = url;
+      const onMeta = () => {
+        const o = clampOffset(liveOffset());
+        if (o > 0.1) video.currentTime = o;
         video.play().catch(() => {});
       };
+      if (video.readyState >= 1) onMeta();
+      else video.addEventListener("loadedmetadata", onMeta, { once: true });
+    }
 
-      video.src = track.url;
-      if (video.readyState >= 1) {onReady();} else {video.addEventListener("loadedmetadata", onReady, { once: true });}
+    function loadTrack(track, index) {
+      currentIndex = index;
+      showStatic();
+      destroyHls();
+
+      const isHls = /\.m3u8(\?|$)/i.test(track.url);
+
+      if (!isHls) {
+        playNative(track.url);
+        return;
+      }
+
+      if (window.Hls && Hls.isSupported()) {
+        hls = new Hls({
+          startPosition: Math.max(0, liveOffset()),
+          maxBufferLength: 12,
+          enableWorker: true
+        });
+        hls.loadSource(track.url);
+        hls.attachMedia(video);
+        hls.on(Hls.Events.MANIFEST_PARSED, () => video.play().catch(() => {}));
+        hls.on(Hls.Events.ERROR, (_, data) => {
+          if (data.fatal) {
+            destroyHls();
+            if (track.mp4) playNative(track.mp4);
+            else setTimeout(syncToLive, 1000);
+          }
+        });
+      } else if (video.canPlayType("application/vnd.apple.mpegurl")) {playNative(track.url);} else if (track.mp4) {playNative(track.mp4);}
     }
 
     async function syncToLive() {
       try {
+        const t0 = performance.now();
         const res = await fetch("/api/now", { cache: "no-store" });
         if (!res.ok) throw new Error("Server unreachable");
         const state = await res.json();
+        const t1 = performance.now();
 
         tracks = state.tracks || [];
         if (!tracks.length || state.index < 0) {
           currentIndex = -1;
+          destroyHls();
           video.removeAttribute("src");
           showStatic();
           return;
         }
 
-        const targetTrack = tracks[state.index];
-        if (state.index !== currentIndex || !video.src) {
-          loadTrackAtOffset(targetTrack, state.index, state.offset);
+        liveRef = { offset: state.offset, at: (t0 + t1) / 2 };
+
+        const target = tracks[state.index];
+        if (state.index !== currentIndex || (!video.src && !hls)) {
+          loadTrack(target, state.index);
         } else if (video.readyState >= 1) {
-          const drift = Math.abs(video.currentTime - state.offset);
-          if (drift > 1.5) {video.currentTime = Math.min(state.offset, Math.max(0, video.duration - 0.25));}
-          if (video.paused) {video.play().catch(() => {});}
+          const drift = Math.abs(video.currentTime - liveOffset());
+          if (drift > 1.5) video.currentTime = clampOffset(liveOffset());
+          if (video.paused) video.play().catch(() => {});
         }
       } catch (_) {showStatic();}
     }
 
+    function updateHint() { soundHint.classList.toggle("hidden", !video.muted); }
+    video.addEventListener("volumechange", updateHint);
+
     document.addEventListener("click", () => {
       if (!document.fullscreenElement) {document.documentElement.requestFullscreen().catch(() => {});}
       video.muted = false;
-      if (video.src && video.paused) {video.play().catch(() => {});}
+      video.volume = 1;
+      if (video.paused) video.play().catch(() => {});
+      updateHint();
     });
 
     requestAnimationFrame(renderStatic);
+    updateHint();
     syncToLive();
     setInterval(syncToLive, 10000);
   </script>
