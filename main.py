@@ -99,8 +99,8 @@ if __name__ == "__main__":
     TVHandler.tracks = tracks
     print(f"Loaded {len(tracks)} clips into synchronized loop.")
 
+    PORT = 3000
     handler = partial(TVHandler, directory=str(BASE_DIR))
-    server = ReusableThreadingHTTPServer(("0.0.0.0", 0), handler)
-    port = "3000"
-    print(f"TV running at http://127.0.0.1:{port}")
+    server = ReusableThreadingHTTPServer(("0.0.0.0", PORT), handler)
+    print(f"TV running at http://127.0.0.1:{PORT}")
     server.serve_forever()
