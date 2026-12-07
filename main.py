@@ -1,6 +1,4 @@
 import json
-import re
-import subprocess
 import time
 import urllib.parse
 import urllib.request
@@ -10,63 +8,45 @@ from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent
 CACHE_FILE = BASE_DIR / "durations.json"
-LIST_FILE = BASE_DIR / "clips.txt"
 CDN_BASE = "https://cdn.coonlink.com/cloud/Grand-Theft-Auto-VI-TV/"
-USE_AUTOINDEX = False
-START_TIME = time.time()
+MANIFEST_URL = CDN_BASE + "durations.json"
 UA = {"User-Agent": "Mozilla/5.0"}
+START_TIME = time.time()
 
-def list_remote_names() -> list[str]:
-    if USE_AUTOINDEX:
-        req = urllib.request.Request(CDN_BASE, headers=UA)
-        html = urllib.request.urlopen(req, timeout=15).read().decode("utf-8", "ignore")
-        names = re.findall(r'href="([^"?#/][^"]*?\.mp4)"', html, flags=re.I)
-        return sorted({urllib.parse.unquote(n) for n in names})
-    if LIST_FILE.exists():
-        return sorted(
-            l.strip() for l in LIST_FILE.read_text(encoding="utf-8").splitlines()
-            if l.strip().lower().endswith(".mp4")
-        )
-    return []
-
-def probe_duration(url: str) -> float:
+def load_manifest() -> dict:
     try:
-        out = subprocess.check_output(
-            ["ffprobe", "-v", "error",
-             "-user_agent", UA["User-Agent"],
-             "-show_entries", "format=duration",
-             "-of", "default=noprint_wrappers=1:nokey=1", url],
-            stderr=subprocess.DEVNULL, text=True, timeout=30,
-        ).strip()
-        val = float(out)
-        return val if val > 0.1 else 5.0
+        req = urllib.request.Request(MANIFEST_URL, headers=UA)
+        raw = urllib.request.urlopen(req, timeout=15).read().decode("utf-8")
+        data = json.loads(raw)
+        if isinstance(data, dict) and data:
+            CACHE_FILE.write_text(raw, encoding="utf-8")
+            return data
+    except Exception as e:
+        print("CDN manifest failed:", e)
+
+    try:
+        data = json.loads(CACHE_FILE.read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            return data
     except Exception:
-        return 5.0
+        pass
+    return {}
 
 def build_tracks() -> list[dict]:
-    cache: dict[str, dict] = {}
-    if CACHE_FILE.exists():
-        try:
-            cache = json.loads(CACHE_FILE.read_text(encoding="utf-8"))
-        except Exception:
-            cache = {}
-
+    manifest = load_manifest()
     tracks: list[dict] = []
-    updated = False
-
-    for name in list_remote_names():
-        url = CDN_BASE + urllib.parse.quote(name)
-        cached = cache.get(name)
-        if cached:
-            duration = float(cached["duration"])
-        else:
-            duration = probe_duration(url)
-            cache[name] = {"duration": duration}
-            updated = True
-        tracks.append({"name": name, "url": url, "duration": duration})
-
-    if updated:
-        CACHE_FILE.write_text(json.dumps(cache, indent=2), encoding="utf-8")
+    for name in sorted(manifest):
+        try:
+            duration = float(manifest[name].get("duration", 5.0))
+        except Exception:
+            duration = 5.0
+        if duration < 0.1:
+            duration = 5.0
+        tracks.append({
+            "name": name,
+            "url": CDN_BASE + urllib.parse.quote(name),
+            "duration": duration,
+        })
     return tracks
 
 def get_live_state(tracks: list[dict]) -> dict:
@@ -79,9 +59,14 @@ def get_live_state(tracks: list[dict]) -> dict:
     acc = 0.0
     for idx, t in enumerate(tracks):
         if acc + t["duration"] > elapsed:
-            return {"tracks": tracks, "index": idx,
-                    "offset": round(elapsed - acc, 3), "server_time": time.time()}
+            return {
+                "tracks": tracks,
+                "index": idx,
+                "offset": round(elapsed - acc, 3),
+                "server_time": time.time(),
+            }
         acc += t["duration"]
+
     return {"tracks": tracks, "index": 0, "offset": 0.0, "server_time": time.time()}
 
 class ReusableThreadingHTTPServer(ThreadingHTTPServer):
@@ -102,18 +87,20 @@ class TVHandler(SimpleHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(data)
             return
+
         super().do_GET()
 
     def log_message(self, format, *args):
         pass
 
 if __name__ == "__main__":
-    print("Scanning remote video durations...")
+    print("Loading clip manifest...")
     tracks = build_tracks()
     TVHandler.tracks = tracks
     print(f"Loaded {len(tracks)} clips into synchronized loop.")
 
     handler = partial(TVHandler, directory=str(BASE_DIR))
     server = ReusableThreadingHTTPServer(("0.0.0.0", 0), handler)
-    print(f"TV running at http://127.0.0.1:{server.server_address[1]}")
+    port = "3000"
+    print(f"TV running at http://127.0.0.1:{port}")
     server.serve_forever()
